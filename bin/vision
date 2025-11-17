@@ -1,0 +1,146 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\Vision\VisionRuntime;
+
+[$options, $args] = parseOptions(array_slice($_SERVER['argv'] ?? [], 1));
+$configPath = $options['config'] ?? getenv('BLACKCAT_VISION_CONFIG') ?? __DIR__ . '/../config/example.vision.php';
+$command = $args[0] ?? 'help';
+
+try {
+    $runtime = VisionRuntime::fromFile($configPath);
+} catch (Throwable $e) {
+    fwrite(STDERR, '[vision] ' . $e->getMessage() . PHP_EOL);
+    exit(1);
+}
+
+try {
+    match ($command) {
+        'datasets:list' => commandDatasetsList($runtime),
+        'datasets:show' => commandDatasetsShow($runtime, $args[1] ?? usage('datasets:show <dataset-id>')),
+        'models:list' => commandModelsList($runtime),
+        'models:show' => commandModelsShow($runtime, $args[1] ?? usage('models:show <model-id>')),
+        'pipeline:plan' => commandPipelinePlan($runtime, $args[1] ?? usage('pipeline:plan <dataset-id> [model-id]'), $args[2] ?? null),
+        'pipeline:run' => commandPipelineRun($runtime, $args[1] ?? usage('pipeline:run <dataset-id> [model-id]'), $args[2] ?? null, $options),
+        'security:check' => commandSecurityCheck($runtime),
+        'integrations:status' => commandIntegrationsStatus($runtime),
+        'metrics:print' => commandMetricsPrint($runtime),
+        default => usage("Unknown command {$command}"),
+    };
+} catch (Throwable $e) {
+    fwrite(STDERR, '[vision] ' . $e->getMessage() . PHP_EOL);
+    exit(1);
+}
+
+exit(0);
+
+function commandDatasetsList(VisionRuntime $runtime): void
+{
+    foreach ($runtime->datasets()->all() as $dataset) {
+        printf("- %s\t%s\ttasks=%s\n", $dataset->id(), $dataset->name(), implode(',', $dataset->tasks()));
+    }
+}
+
+function commandDatasetsShow(VisionRuntime $runtime, string $datasetId): void
+{
+    $dataset = $runtime->datasets()->get($datasetId);
+    echo json_encode($dataset->toArray(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandModelsList(VisionRuntime $runtime): void
+{
+    foreach ($runtime->models()->all() as $model) {
+        printf("- %s\t%s\tsupports=%s\n", $model->id(), $model->version(), implode(',', $model->supports()));
+    }
+}
+
+function commandModelsShow(VisionRuntime $runtime, string $modelId): void
+{
+    $model = $runtime->models()->get($modelId);
+    echo json_encode($model->toArray(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandPipelinePlan(VisionRuntime $runtime, string $datasetId, ?string $modelId): void
+{
+    $plan = $runtime->pipeline()->plan($datasetId, $modelId);
+    echo json_encode($plan->toArray(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandPipelineRun(VisionRuntime $runtime, string $datasetId, ?string $modelId, array $options): void
+{
+    $limit = isset($options['limit']) ? (int)$options['limit'] : 5;
+    $result = $runtime->pipeline()->run($datasetId, $modelId, ['limit' => $limit]);
+    echo json_encode($result, JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandSecurityCheck(VisionRuntime $runtime): void
+{
+    $report = $runtime->security()->run();
+    echo json_encode($report, JSON_PRETTY_PRINT) . PHP_EOL;
+    if (($report['status'] ?? 'ok') !== 'ok') {
+        exit(2);
+    }
+}
+
+function commandIntegrationsStatus(VisionRuntime $runtime): void
+{
+    echo json_encode($runtime->integrationsStatus(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandMetricsPrint(VisionRuntime $runtime): void
+{
+    echo json_encode($runtime->metrics()->export(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+/**
+ * @return array{0:array<string,string>,1:list<string>}
+ */
+function parseOptions(array $args): array
+{
+    $options = [];
+    $positionals = [];
+
+    for ($i = 0; $i < count($args); $i++) {
+        $arg = $args[$i];
+        if (str_starts_with($arg, '--')) {
+            [$key, $value] = array_pad(explode('=', substr($arg, 2), 2), 2, null);
+            if ($value === null && isset($args[$i + 1]) && !str_starts_with($args[$i + 1], '--')) {
+                $value = $args[++$i];
+            }
+            $options[$key] = $value ?? '1';
+            continue;
+        }
+
+        $positionals[] = $arg;
+    }
+
+    return [$options, $positionals];
+}
+
+function usage(string $message = ''): string
+{
+    if ($message !== '') {
+        fwrite(STDERR, $message . PHP_EOL);
+    }
+
+    fwrite(STDERR, <<<TXT
+Vision CLI
+
+Usage: vision [--config=path] [--limit=5] <command>
+Commands:
+  datasets:list              List configured datasets
+  datasets:show <id>         Show dataset details
+  models:list                List models
+  models:show <id>           Show model details
+  pipeline:plan <dataset> [model]
+  pipeline:run <dataset> [model] [--limit=5]
+  security:check             Validate config + keys
+  integrations:status        Describe dependent services
+  metrics:print              Dump collected metrics snapshot
+TXT);
+
+    exit(1);
+}
